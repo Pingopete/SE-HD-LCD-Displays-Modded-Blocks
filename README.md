@@ -15,6 +15,12 @@ Current behavior:
 - Does not touch models, mount points, components, build stages, or block categories.
 - Caps the final long texture axis at `2048` while preserving the existing screen aspect ratio.
 
+Runtime safety:
+
+- Restores patched definition values during `UnloadData()`.
+- Weakly tracks patched definitions to avoid double-applying if the same game process creates another session component while previous runtime definition changes are still visible.
+- Does not write entity storage, world storage, save data, or source SBC files.
+
 Debug chat commands:
 
 - `/hdlcdmodded status`

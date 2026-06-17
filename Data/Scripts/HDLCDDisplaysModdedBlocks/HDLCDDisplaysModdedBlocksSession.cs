@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using Sandbox.Common.ObjectBuilders.Definitions;
 using Sandbox.Definitions;
 using Sandbox.ModAPI;
@@ -110,8 +111,12 @@ namespace HDLCDDisplaysModdedBlocks
             "VendingMachine/VendingMachine",
         };
 
+        static readonly ConditionalWeakTable<ScreenArea, TextureResolutionPatch> PatchedScreenAreas = new ConditionalWeakTable<ScreenArea, TextureResolutionPatch>();
+        static readonly ConditionalWeakTable<MyTextPanelDefinition, TextureResolutionPatch> PatchedTextPanels = new ConditionalWeakTable<MyTextPanelDefinition, TextureResolutionPatch>();
+
         readonly List<ScreenAreaOriginal> screenAreaOriginals = new List<ScreenAreaOriginal>();
         readonly List<TextPanelOriginal> textPanelOriginals = new List<TextPanelOriginal>();
+        bool chatCommandsRegistered;
         bool patchApplied;
 
         public override void LoadData()
@@ -129,9 +134,21 @@ namespace HDLCDDisplaysModdedBlocks
 
         protected override void UnloadData()
         {
-            UnregisterChatCommands();
-            screenAreaOriginals.Clear();
-            textPanelOriginals.Clear();
+            try
+            {
+                RevertPatch("UnloadData");
+            }
+            catch(Exception e)
+            {
+                Log("ERROR: Runtime LCD definition restore failed: " + e);
+            }
+            finally
+            {
+                UnregisterChatCommands();
+                screenAreaOriginals.Clear();
+                textPanelOriginals.Clear();
+                patchApplied = false;
+            }
         }
 
         void ApplyPatch()
@@ -182,25 +199,55 @@ namespace HDLCDDisplaysModdedBlocks
                 + " top-level text panel resolutions.");
         }
 
-        void RevertPatch()
+        void RevertPatch(string reason)
         {
             if(!patchApplied)
                 return;
 
+            int restoredScreenAreas = 0;
+            int skippedScreenAreas = 0;
+            int restoredTextPanels = 0;
+            int skippedTextPanels = 0;
+
             for(int i = 0; i < screenAreaOriginals.Count; i++)
             {
                 ScreenAreaOriginal original = screenAreaOriginals[i];
-                original.Screen.TextureResolution = original.TextureResolution;
+                if(original.Screen.TextureResolution == original.PatchedTextureResolution)
+                {
+                    original.Screen.TextureResolution = original.OriginalTextureResolution;
+                    restoredScreenAreas++;
+                }
+                else
+                {
+                    skippedScreenAreas++;
+                }
+
+                PatchedScreenAreas.Remove(original.Screen);
             }
 
             for(int i = 0; i < textPanelOriginals.Count; i++)
             {
                 TextPanelOriginal original = textPanelOriginals[i];
-                original.Definition.TextureResolution = original.TextureResolution;
+                if(original.Definition.TextureResolution == original.PatchedTextureResolution)
+                {
+                    original.Definition.TextureResolution = original.OriginalTextureResolution;
+                    restoredTextPanels++;
+                }
+                else
+                {
+                    skippedTextPanels++;
+                }
+
+                PatchedTextPanels.Remove(original.Definition);
             }
 
             patchApplied = false;
-            Log("Debug toggle restored " + screenAreaOriginals.Count + " screen areas and " + textPanelOriginals.Count + " top-level text panel resolutions.");
+            screenAreaOriginals.Clear();
+            textPanelOriginals.Clear();
+
+            Log(reason + " restored " + restoredScreenAreas + " screen areas and " + restoredTextPanels
+                + " top-level text panel resolutions; skipped " + skippedScreenAreas + " screen areas and "
+                + skippedTextPanels + " top-level text panel resolutions that no longer matched this mod's patched value.");
         }
 
         int PatchScreenAreas(MyFunctionalBlockDefinition block)
@@ -212,12 +259,21 @@ namespace HDLCDDisplaysModdedBlocks
             for(int i = 0; i < block.ScreenAreas.Count; i++)
             {
                 ScreenArea screen = block.ScreenAreas[i];
+                TextureResolutionPatch existingPatch;
+                if(PatchedScreenAreas.TryGetValue(screen, out existingPatch))
+                {
+                    StoreOriginal(screen, existingPatch);
+                    continue;
+                }
+
                 int oldResolution = screen.TextureResolution;
                 int newResolution = ScaleResolution(oldResolution, screen.ScreenWidth, screen.ScreenHeight);
 
                 if(newResolution > oldResolution)
                 {
-                    StoreOriginal(screen);
+                    TextureResolutionPatch patch = new TextureResolutionPatch(oldResolution, newResolution);
+                    PatchedScreenAreas.Add(screen, patch);
+                    StoreOriginal(screen, patch);
                     screen.TextureResolution = newResolution;
                     changed++;
                 }
@@ -233,11 +289,20 @@ namespace HDLCDDisplaysModdedBlocks
                 return 0;
 
             int oldResolution = textPanel.TextureResolution;
+            TextureResolutionPatch existingPatch;
+            if(PatchedTextPanels.TryGetValue(textPanel, out existingPatch))
+            {
+                StoreOriginal(textPanel, existingPatch);
+                return 0;
+            }
+
             int newResolution = ScaleResolution(oldResolution, textPanel.ScreenWidth, textPanel.ScreenHeight);
             if(newResolution <= oldResolution)
                 return 0;
 
-            StoreOriginal(textPanel);
+            TextureResolutionPatch patch = new TextureResolutionPatch(oldResolution, newResolution);
+            PatchedTextPanels.Add(textPanel, patch);
+            StoreOriginal(textPanel, patch);
             textPanel.TextureResolution = newResolution;
             return 1;
         }
@@ -276,7 +341,7 @@ namespace HDLCDDisplaysModdedBlocks
             return multiplier;
         }
 
-        void StoreOriginal(ScreenArea screen)
+        void StoreOriginal(ScreenArea screen, TextureResolutionPatch patch)
         {
             for(int i = 0; i < screenAreaOriginals.Count; i++)
             {
@@ -284,10 +349,10 @@ namespace HDLCDDisplaysModdedBlocks
                     return;
             }
 
-            screenAreaOriginals.Add(new ScreenAreaOriginal(screen, screen.TextureResolution));
+            screenAreaOriginals.Add(new ScreenAreaOriginal(screen, patch.OriginalTextureResolution, patch.PatchedTextureResolution));
         }
 
-        void StoreOriginal(MyTextPanelDefinition definition)
+        void StoreOriginal(MyTextPanelDefinition definition, TextureResolutionPatch patch)
         {
             for(int i = 0; i < textPanelOriginals.Count; i++)
             {
@@ -295,23 +360,30 @@ namespace HDLCDDisplaysModdedBlocks
                     return;
             }
 
-            textPanelOriginals.Add(new TextPanelOriginal(definition, definition.TextureResolution));
+            textPanelOriginals.Add(new TextPanelOriginal(definition, patch.OriginalTextureResolution, patch.PatchedTextureResolution));
         }
 
         void RegisterChatCommands()
         {
+            if(chatCommandsRegistered)
+                return;
+
             if(MyAPIGateway.Utilities == null || MyAPIGateway.Utilities.IsDedicated)
                 return;
 
             MyAPIGateway.Utilities.MessageEntered += OnMessageEntered;
+            chatCommandsRegistered = true;
         }
 
         void UnregisterChatCommands()
         {
-            if(MyAPIGateway.Utilities == null || MyAPIGateway.Utilities.IsDedicated)
+            if(!chatCommandsRegistered)
                 return;
 
-            MyAPIGateway.Utilities.MessageEntered -= OnMessageEntered;
+            if(MyAPIGateway.Utilities != null && !MyAPIGateway.Utilities.IsDedicated)
+                MyAPIGateway.Utilities.MessageEntered -= OnMessageEntered;
+
+            chatCommandsRegistered = false;
         }
 
         void OnMessageEntered(string messageText, ref bool sendToOthers)
@@ -333,7 +405,7 @@ namespace HDLCDDisplaysModdedBlocks
             {
                 if(patchApplied)
                 {
-                    RevertPatch();
+                    RevertPatch("Debug toggle");
                     ShowMessage("debug patch OFF. Existing LCD render textures may need a reload or block rebuild to refresh.");
                 }
                 else
@@ -349,7 +421,7 @@ namespace HDLCDDisplaysModdedBlocks
             }
             else if(arg.Equals("off", StringComparison.OrdinalIgnoreCase))
             {
-                RevertPatch();
+                RevertPatch("Debug toggle");
                 ShowMessage("debug patch OFF.");
             }
             else if(arg.Equals("status", StringComparison.OrdinalIgnoreCase))
@@ -417,24 +489,40 @@ namespace HDLCDDisplaysModdedBlocks
         sealed class ScreenAreaOriginal
         {
             public readonly ScreenArea Screen;
-            public readonly int TextureResolution;
+            public readonly int OriginalTextureResolution;
+            public readonly int PatchedTextureResolution;
 
-            public ScreenAreaOriginal(ScreenArea screen, int textureResolution)
+            public ScreenAreaOriginal(ScreenArea screen, int originalTextureResolution, int patchedTextureResolution)
             {
                 Screen = screen;
-                TextureResolution = textureResolution;
+                OriginalTextureResolution = originalTextureResolution;
+                PatchedTextureResolution = patchedTextureResolution;
             }
         }
 
         sealed class TextPanelOriginal
         {
             public readonly MyTextPanelDefinition Definition;
-            public readonly int TextureResolution;
+            public readonly int OriginalTextureResolution;
+            public readonly int PatchedTextureResolution;
 
-            public TextPanelOriginal(MyTextPanelDefinition definition, int textureResolution)
+            public TextPanelOriginal(MyTextPanelDefinition definition, int originalTextureResolution, int patchedTextureResolution)
             {
                 Definition = definition;
-                TextureResolution = textureResolution;
+                OriginalTextureResolution = originalTextureResolution;
+                PatchedTextureResolution = patchedTextureResolution;
+            }
+        }
+
+        sealed class TextureResolutionPatch
+        {
+            public readonly int OriginalTextureResolution;
+            public readonly int PatchedTextureResolution;
+
+            public TextureResolutionPatch(int originalTextureResolution, int patchedTextureResolution)
+            {
+                OriginalTextureResolution = originalTextureResolution;
+                PatchedTextureResolution = patchedTextureResolution;
             }
         }
     }
