@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Runtime.CompilerServices;
 using Sandbox.Common.ObjectBuilders.Definitions;
 using Sandbox.Definitions;
 using Sandbox.ModAPI;
@@ -111,8 +110,8 @@ namespace HDLCDDisplaysModdedBlocks
             "VendingMachine/VendingMachine",
         };
 
-        static readonly ConditionalWeakTable<ScreenArea, TextureResolutionPatch> PatchedScreenAreas = new ConditionalWeakTable<ScreenArea, TextureResolutionPatch>();
-        static readonly ConditionalWeakTable<MyTextPanelDefinition, TextureResolutionPatch> PatchedTextPanels = new ConditionalWeakTable<MyTextPanelDefinition, TextureResolutionPatch>();
+        static readonly List<ActiveScreenAreaPatch> ActiveScreenAreaPatches = new List<ActiveScreenAreaPatch>();
+        static readonly List<ActiveTextPanelPatch> ActiveTextPanelPatches = new List<ActiveTextPanelPatch>();
 
         readonly List<ScreenAreaOriginal> screenAreaOriginals = new List<ScreenAreaOriginal>();
         readonly List<TextPanelOriginal> textPanelOriginals = new List<TextPanelOriginal>();
@@ -222,7 +221,7 @@ namespace HDLCDDisplaysModdedBlocks
                     skippedScreenAreas++;
                 }
 
-                PatchedScreenAreas.Remove(original.Screen);
+                RemoveActivePatch(original.Screen);
             }
 
             for(int i = 0; i < textPanelOriginals.Count; i++)
@@ -238,7 +237,7 @@ namespace HDLCDDisplaysModdedBlocks
                     skippedTextPanels++;
                 }
 
-                PatchedTextPanels.Remove(original.Definition);
+                RemoveActivePatch(original.Definition);
             }
 
             patchApplied = false;
@@ -260,7 +259,7 @@ namespace HDLCDDisplaysModdedBlocks
             {
                 ScreenArea screen = block.ScreenAreas[i];
                 TextureResolutionPatch existingPatch;
-                if(PatchedScreenAreas.TryGetValue(screen, out existingPatch))
+                if(TryGetActivePatch(screen, out existingPatch))
                 {
                     StoreOriginal(screen, existingPatch);
                     continue;
@@ -272,7 +271,7 @@ namespace HDLCDDisplaysModdedBlocks
                 if(newResolution > oldResolution)
                 {
                     TextureResolutionPatch patch = new TextureResolutionPatch(oldResolution, newResolution);
-                    PatchedScreenAreas.Add(screen, patch);
+                    AddActivePatch(screen, patch);
                     StoreOriginal(screen, patch);
                     screen.TextureResolution = newResolution;
                     changed++;
@@ -288,23 +287,83 @@ namespace HDLCDDisplaysModdedBlocks
             if(textPanel == null)
                 return 0;
 
-            int oldResolution = textPanel.TextureResolution;
             TextureResolutionPatch existingPatch;
-            if(PatchedTextPanels.TryGetValue(textPanel, out existingPatch))
+            if(TryGetActivePatch(textPanel, out existingPatch))
             {
                 StoreOriginal(textPanel, existingPatch);
                 return 0;
             }
 
+            int oldResolution = textPanel.TextureResolution;
             int newResolution = ScaleResolution(oldResolution, textPanel.ScreenWidth, textPanel.ScreenHeight);
             if(newResolution <= oldResolution)
                 return 0;
 
             TextureResolutionPatch patch = new TextureResolutionPatch(oldResolution, newResolution);
-            PatchedTextPanels.Add(textPanel, patch);
+            AddActivePatch(textPanel, patch);
             StoreOriginal(textPanel, patch);
             textPanel.TextureResolution = newResolution;
             return 1;
+        }
+
+        static bool TryGetActivePatch(ScreenArea screen, out TextureResolutionPatch patch)
+        {
+            for(int i = 0; i < ActiveScreenAreaPatches.Count; i++)
+            {
+                ActiveScreenAreaPatch activePatch = ActiveScreenAreaPatches[i];
+                if(ReferenceEquals(activePatch.Screen, screen))
+                {
+                    patch = activePatch.Patch;
+                    return true;
+                }
+            }
+
+            patch = null;
+            return false;
+        }
+
+        static bool TryGetActivePatch(MyTextPanelDefinition definition, out TextureResolutionPatch patch)
+        {
+            for(int i = 0; i < ActiveTextPanelPatches.Count; i++)
+            {
+                ActiveTextPanelPatch activePatch = ActiveTextPanelPatches[i];
+                if(ReferenceEquals(activePatch.Definition, definition))
+                {
+                    patch = activePatch.Patch;
+                    return true;
+                }
+            }
+
+            patch = null;
+            return false;
+        }
+
+        static void AddActivePatch(ScreenArea screen, TextureResolutionPatch patch)
+        {
+            ActiveScreenAreaPatches.Add(new ActiveScreenAreaPatch(screen, patch));
+        }
+
+        static void AddActivePatch(MyTextPanelDefinition definition, TextureResolutionPatch patch)
+        {
+            ActiveTextPanelPatches.Add(new ActiveTextPanelPatch(definition, patch));
+        }
+
+        static void RemoveActivePatch(ScreenArea screen)
+        {
+            for(int i = ActiveScreenAreaPatches.Count - 1; i >= 0; i--)
+            {
+                if(ReferenceEquals(ActiveScreenAreaPatches[i].Screen, screen))
+                    ActiveScreenAreaPatches.RemoveAt(i);
+            }
+        }
+
+        static void RemoveActivePatch(MyTextPanelDefinition definition)
+        {
+            for(int i = ActiveTextPanelPatches.Count - 1; i >= 0; i--)
+            {
+                if(ReferenceEquals(ActiveTextPanelPatches[i].Definition, definition))
+                    ActiveTextPanelPatches.RemoveAt(i);
+            }
         }
 
         static int ScaleResolution(int oldResolution, int screenWidth, int screenHeight)
@@ -511,6 +570,30 @@ namespace HDLCDDisplaysModdedBlocks
                 Definition = definition;
                 OriginalTextureResolution = originalTextureResolution;
                 PatchedTextureResolution = patchedTextureResolution;
+            }
+        }
+
+        sealed class ActiveScreenAreaPatch
+        {
+            public readonly ScreenArea Screen;
+            public readonly TextureResolutionPatch Patch;
+
+            public ActiveScreenAreaPatch(ScreenArea screen, TextureResolutionPatch patch)
+            {
+                Screen = screen;
+                Patch = patch;
+            }
+        }
+
+        sealed class ActiveTextPanelPatch
+        {
+            public readonly MyTextPanelDefinition Definition;
+            public readonly TextureResolutionPatch Patch;
+
+            public ActiveTextPanelPatch(MyTextPanelDefinition definition, TextureResolutionPatch patch)
+            {
+                Definition = definition;
+                Patch = patch;
             }
         }
 

@@ -18,7 +18,7 @@ Current behavior:
 Runtime safety:
 
 - Restores patched definition values during `UnloadData()`.
-- Weakly tracks patched definitions to avoid double-applying if the same game process creates another session component while previous runtime definition changes are still visible.
+- Tracks patched definitions in runtime-only static lists to avoid double-applying if the same game process creates another session component while previous runtime definition changes are still visible.
 - Does not write entity storage, world storage, save data, or source SBC files.
 
 Debug chat commands:
